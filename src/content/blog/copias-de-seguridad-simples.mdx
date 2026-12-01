@@ -1,0 +1,307 @@
+---
+title: "Copias de seguridad de Windows a Servidor Linux muy simples"
+description: "Cómo hago copias de seguridad remotas de un despacho de la manera más simple, segura y efectiva"
+pubDate: "Dec 1 2026"
+category: "infraestructura"
+tags: ["informatica", "backup", "linux", "redes", "windows"]
+---
+import TerminalWindow from '../../components/TerminalWindow.astro';
+import CodeBlockWindow from '../../components/CodeBlockWindow.astro';
+
+---
+
+## Índice de Contenidos
+
+1. [Introducción](#introducción)
+2. [Explicación del caso](#explicación-del-caso)
+3. [Por qué esta solución y no otra](#por-qué-esta-solución-y-no-otra)
+   - [El porqué de cada herramienta](#el-porqué-de-cada-herramienta)
+4. [Resumen de componentes y rutas](#resumen-de-componentes-y-rutas)
+5. [Cómo funciona el script paso a paso](#cómo-funciona-el-script-paso-a-paso)
+   - [Variables configurables y enlace al script](#variables-configurables-y-enlace-al-script)
+6. [Seguridad y aislamiento en el servidor Linux](#seguridad-y-aislamiento-en-el-servidor-linux)
+7. [Programación automática en Windows](#programación-automática-en-windows)
+8. [Comandos de prueba, operación y verificación](#comandos-de-prueba-operación-y-verificación)
+   - [En Windows (`SERVIDOR`)](#en-windows-servidor)
+   - [En el servidor Linux](#en-el-servidor-linux)
+9. [Conclusiones y posibles mejoras](#conclusiones-y-posibles-mejoras)
+
+---
+
+## Introducción
+
+Hoy he decidido explicar cómo estoy haciendo las copias de seguridad de un despacho a un servidor Linux remoto; esto es para cumplir con el **3-2-1** de las copias de seguridad:
+3 copias en 2 soportes diferentes y 1 fuera del lugar de trabajo.
+Esto lo he hecho de la manera más simple posible; en este caso el sistema podemos decir que es un copia pega con esteroides, no tiene más, no he diseñado un sistema de copias de seguridad con cifrado postcuántico ni nada así.
+
+**A veces las cosas más simples son las más funcionales**; en este post voy a explicar por qué he elegido esta opción frente a otros sistemas, y el porqué de cada herramienta.
+También compartiré el script que he usado en mi GitHub para que cualquiera pueda usarlo, ya que es universal y usa variables para definir los puntos importantes.
+
+Este post no solo explica el porqué de cada cosa, sino que también puede ser una guía para desplegar esto mismo.
+
+## Explicación del caso
+
+Para entender todo mejor, veo importante explicar qué arquitectura tenemos y qué hay que copiar:
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/dibujo_simple.jpeg" alt="Esquema general de arquitectura de copias de seguridad entre Windows y el servidor Linux remoto" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+> [!note] Nota sobre los dibujos
+> No juzguéis el dibujo, soy informático, no artista; por lo menos lo he hecho a mano y no lo he generado con IA.
+
+En la imagen anterior, se ve que es todo bastante simple: tenemos un PC Windows 11 que actúa como servidor y aloja una carpeta compartida en red con los archivos a los que acceden otros equipos de la red local.
+Esta carpeta, a la que de ahora en adelante llamaremos *Datos*, almacena datos importantes para la empresa; si se pierde la cagamos.
+
+Y por otro lado tenemos el servidor remoto Linux al que se hacen las copias, con un disco duro de 4 TB dedicado solo a esta empresa.
+
+Una arquitectura muy simple.
+
+## Por qué esta solución y no otra
+
+La primera opción de todo fue **Duplicati** sobre un túnel de **Tailscale**, pero la verdad es que no fue como esperaba: la transferencia iba lentísima y acababa saturando el ancho de banda tanto del PC de origen como del servidor remoto mientras duraba la copia. Creo que la primera copia inicial que hice tardó unas 6 horas y tanto el origen como el remoto estaban saturadísimos.
+
+Además, para copiar una sola carpeta, trabajar con archivos cifrados y dependientes de una aplicación me parecía complicar demasiado las cosas: si se perdiera la clave de cifrado se perdería todo, y si se borra o se daña la instalación de Duplicati te quedas sin la configuración. Mi prioridad era justo la contraria: que si un día se borra la carpeta *Datos* o pasa cualquier desastre, pueda coger la copia, descomprimir un `.zip` estándar y pegarla de vuelta en minutos, sin tener que abrir un gestor de backups e ir restaurando poco a poco.
+
+También descarté otras vías por los siguientes motivos:
+
+- **Nube comercial de pago**: prefiero mantener mi propia infraestructura antes que depender de suscripciones externas. Soy consciente de los riesgos que implica autoalojarlo, así que además mantengo copias adicionales en un disco duro externo que conecto y desconecto físicamente.
+- **Veeam**: aunque es una de las soluciones más extendidas en entornos Windows, ni llegué a planteármelo porque es un sistema demasiado pesado para este escenario. Si Duplicati ya se arrastraba, algo más grande solo empeoraría el problema.
+- **Tailscale frente a WireGuard bajo demanda**: al probar Tailscale me encontré con un detalle que no sabía al principio y que me ha dado muchos dolores de cabeza: por defecto enruta el DNS a través de sus propios servidores. Eso provocaba que cuando otros equipos del despacho intentaban conectarse al servidor por la red local, la conexión se devolviera o fallara. Abrir un túnel **WireGuard** únicamente en el momento de la copia y cerrarlo justo al terminar es mucho más limpio: impide que nada interfiera con la red local durante la jornada laboral y, como todo se ejecuta a las 4 de la mañana cuando no hay nadie conectado, no molesta.
+
+En resumen, el objetivo no era montar una infraestructura empresarial compleja, sino tener una copia fiable fuera de la oficina que cualquiera pudiera verificar o restaurar en minutos: un archivo `.zip` estándar acompañado de su suma de comprobación `SHA-256`.
+
+### El porqué de cada herramienta
+
+- **WireGuard bajo demanda**: crea un túnel VPN ligero y cifrado entre Windows y el servidor Linux; solo se levanta a las 4:00 de la madrugada mientras dura la copia y se cierra automáticamente al terminar, sin tocar el DNS ni la red local el resto del día, para el usuario es invisible todo.
+- **SSH y SCP con clave Ed25519**: vienen integrados tanto en Windows 11 como en Linux, evitando instalar agentes de terceros o exponer paneles web.
+- **PowerShell + HardLinks NTFS**: PowerShell es nativo en Windows y permite construir una carpeta temporal sin archivos innecesarios (`*.exe`) enlazando ficheros mediante HardLinks, lo que ocupa `0` bytes extra y no altera los datos originales.
+- **ZIP + SHA-256 en el servidor remoto**: formato universal fácil de descomprimir en cualquier equipo en caso de emergencia, con comprobación de integridad previa al borrado de temporales y huella criptográfica para validar cada copia a futuro. Descarté usar `tar.gz` porque tardaba mil años en comprimir; con `zip` en nivel rápido (`-1`) el empaquetado termina mucho antes sin sacrificar la facilidad para restaurar.
+- **Bubblewrap (`bwrap`)**: aislamiento en la capa SSH para suplir que un disco externo en exFAT/NTFS no soporta permisos POSIX por subcarpeta.
+
+## Resumen de componentes y rutas
+
+Aquí hay un resumen de cada componente con su descripción para tener una vista más amplia de qué hace cada cosa y entender mejor todo:
+
+| Elemento | Valor / Ruta de ejemplo | Descripción |
+| :--- | :--- | :--- |
+| Equipo origen (Windows 11) | `SERVIDOR` (red local del despacho) | Aloja los datos de *Datos* y ejecuta el script de copia. |
+| Carpeta respaldada | `C:\Datos` | Carpeta de origen que se copia (excluyendo `*.exe`). |
+| Script en Windows | `D:\bck-despacho.ps1` | Script principal en PowerShell. |
+| Registro de ejecución | `D:\bck-despacho.log` | Log completo con ejecuciones, salidas SSH/SCP y posibles errores. |
+| Configuración WireGuard | `D:\tunel-backup.conf` (túnel `tunel-backup`) | Perfil VPN utilizado únicamente mientras dura el respaldo. |
+| Servidor destino (Linux) | `servidor-linux` (WireGuard `10.0.0.X`) | Servidor remoto receptor de las copias de seguridad. |
+| Usuario SSH en servidor | `backup_despacho` | Usuario sin contraseña, autenticado solo por clave Ed25519 y aislado en jaula. |
+| Carpeta de copias en servidor | `/copias/bck` | Disco externo de 4 TB donde se guardan el `.zip` y su `.txt` de hash. |
+
+## Cómo funciona el script paso a paso
+
+```mermaid
+flowchart TD
+    subgraph Windows ["PC Windows 11 (Despacho)"]
+        S1["1. Validaciones previas e identidad (SYSTEM o usuario)"]
+        S2["2. Levantar túnel WireGuard bajo demanda"]
+        S3{"3. Ping a 10.0.0.X (máx. 5 intentos)"}
+        S4["4. Staging local con HardLinks NTFS (excluye .exe)"]
+        S5["5. Transferencia por SCP clásico (-O)"]
+        S7["7. Bloque finally (siempre): borrar staging, cerrar WireGuard y guardar log"]
+    end
+
+    subgraph Linux ["Servidor Linux remoto (vía SSH Base64)"]
+        S6A["6a. Comprimir en .zip rápido (-1)"]
+        S6B{"6b. Verificar integridad (unzip -t)"}
+        S6C["6c. Borrar carpeta temporal y generar .txt SHA-256"]
+        S6A --> S6B
+        S6B -->|OK| S6C
+    end
+
+    S1 --> S2
+    S2 --> S3
+    S3 -->|OK| S4
+    S3 -->|Falla| S7
+    S4 --> S5
+    S5 --> S6A
+    S6C -->|OK| S7
+    S6B -.->|Error| S7
+    S4 -.->|Error| S7
+    S5 -.->|Error| S7
+```
+
+El proceso es secuencial y no se pasa a un paso nuevo si el anterior no se ha completado; en el log se almacenan los posibles errores o advertencias para luego revisar si algo fallara. A continuación está desarrollado cada paso:
+
+1. **Validaciones previas y resolución de identidad**:
+   - Comprueba que existen `C:\Datos`, `D:\tunel-backup.conf`, `wireguard.exe`, `ssh` y `scp`, además de verificar privilegios de Administrador.
+   - Detecta quién ejecuta el script: si corre bajo `NT AUTHORITY\SYSTEM` (SID `S-1-5-18`, tarea programada), selecciona automáticamente la clave SSH almacenada en el mismo directorio; si se lanza manualmente como usuario normal, usa `C:\Users\<usuario>\.ssh\id_ed25519_xxx`.
+
+2. **Inicio del túnel WireGuard bajo demanda**:
+   - Si el servicio `WireGuardTunnel$tunel-backup` no está activo, ejecuta `wireguard.exe /installtunnelservice "D:\tunel-backup.conf"` y espera `5` segundos para que las rutas de red se estabilicen.
+
+3. **Comprobación de conectividad**:
+   - Lanza hasta `5` intentos de `ping` (`Test-Connection`) hacia `10.0.0.X`. Si el servidor Linux no responde, aborta la copia y pasa directamente al cierre del túnel.
+
+4. **Preparación local sin `.exe` mediante HardLinks NTFS**:
+   - Crea una carpeta temporal en `C:\_bck_staging_<id>\Datos` replicando el árbol de directorios y enlazando con **HardLinks NTFS** todos los archivos que no coincidan con `$ExtensionesExcluidas` (`@("*.exe")`).
+   - De este modo no se duplican gigabytes en disco (`0` bytes extra) y no se toca ningún archivo original de `C:\Datos`.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/harlinks.jpeg" alt="Diagrama del funcionamiento de HardLinks NTFS excluyendo archivos .exe sin duplicar espacio" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+
+5. **Transferencia por SCP**:
+   - Por SSH prepara `/mnt/bck` y limpia cualquier carpeta `Datos` residual de una copia previa interrumpida.
+   - Envía la carpeta temporal filtrada usando `scp -r -O -P 22 ...` hacia `backup_despacho@10.0.0.X:/mnt/bck/`.
+   - El flag `-O` fuerza el protocolo SCP clásico para evitar errores del tipo `remote setstat: Permission denied` al escribir sobre discos externos montados con un único propietario en Linux.
+
+6. **Compresión, verificación y hash en el servidor Linux**:
+   - Envía por SSH (codificado en Base64 para evitar problemas de comillas y saltos de línea CRLF entre Windows y Linux) un pequeño script Bash que ejecuta lo siguiente en orden:
+     1. Comprueba que `zip` está instalado y que existe `/mnt/bck/Datos`.
+     2. Comprime en `/mnt/bck/COPIA-Datos-DDMMAAAA-HHMM.zip` con compresión rápida (`-1`, configurable con `$NivelCompresionZip`).
+     3. Verifica que el `.zip` existe, no está vacío y supera el test de integridad (`unzip -t -qq` o `zip -T -q`).
+     4. Solo si la verificación es correcta, elimina la carpeta sin comprimir `/mnt/bck/Datos`.
+     5. Genera `/mnt/bck/COPIA-Datos-DDMMAAAA-HHMM.txt` con el hash `SHA-256` (`sha256sum`). Este hash se copia a otra ubicación del sistema y a mi PC personal por si se manipulara, para tener los originales.
+
+7. **Limpieza y cierre garantizado (`finally`)**:
+   - Tanto si la copia termina bien como si salta algún error, el bloque `finally` borra siempre la carpeta temporal `C:\_bck_staging_<id>` (sin tocar `C:\Datos`) y desinstala el túnel con `wireguard.exe /uninstalltunnelservice "tunel-backup"`.
+   - Toda la salida y posibles fallos quedan registrados en `D:\bck-despacho.log`.
+
+### Variables configurables y enlace al script
+
+Para que el script sea reutilizable en cualquier entorno, toda la configuración está centralizada al principio de `bck-despacho.ps1`:
+
+<CodeBlockWindow title="bck-despacho.ps1 (variables principales)">
+```powershell
+$ModoDryRun = $false
+
+$RutaCarpetaOrigen = "C:\Datos"
+$RutaWireGuardConf = "D:\tunel-backup.conf"
+$RutaWireGuardExe = "C:\Program Files\WireGuard\wireguard.exe"
+
+$ServidorIPWireGuard = "10.0.0.X"
+$UsuarioSSH = "backup_despacho"
+$PuertoSSH = 22
+
+$RutaClaveSSH = "C:\Users\usuario\.ssh\id_ed25519_xxx"
+$RutaClaveSSHSystem = "C:\ProgramData\backup\id_ed25519_xxx"
+$RutaArchivoLog = "D:\bck-despacho.log"
+
+$RutaDestinoServidor = "/mnt/bck/"
+$ExtensionesExcluidas = @("*.exe")
+$NivelCompresionZip = 1
+
+$SegundosEsperaTunel = 5
+$ReintentosPing = 5
+```
+</CodeBlockWindow>
+
+Creo que no tengo que explicar qué hace cada variable, ya que las he definido para que se entiendan bien.
+
+
+Puedes acceder al repositorio con el script [aquí](https://github.com/jrodriiguezg/win2linux-backup).
+
+## Seguridad y aislamiento en el servidor Linux
+
+Cuando automatizas una conexión SSH desde un equipo externo hacia tu propio servidor Linux, lo último que quieres es darle acceso a todo el sistema. La idea detrás de esta parte es aplicar sentido común y mínimo privilegio: si algún día el PC Windows del despacho sufre un problema, entra algún malware o alguien consigue la clave SSH guardada en esa máquina, la cuenta de backup solo debe poder dejar sus copias en su carpeta y no poder acceder a nada más.
+
+Como `/mnt/copiasext` es un disco externo (exFAT/NTFS), montado con `uid` y `gid` fijos, que no soporta permisos POSIX por subcarpeta, el aislamiento del usuario `backup_despacho` se aplica directamente en la capa SSH.
+
+Este disco usa exFAT porque si pasara algo con el servidor y no hubiera un PC con Linux cerca, se coge, se conecta en Windows y se coge la copia de seguridad de una manera simple.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/capa_seg.jpeg" alt="Diagrama de capas de seguridad SSH y jaula bubblewrap en el servidor Linux" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+
+- **Grupo y acceso controlado**: `backup_despacho` pertenece al grupo propietario del punto de montaje para poder escribir en `/mnt/bck`, mientras el administrador del servidor conserva el acceso completo.
+- **Endurecimiento SSH sin contraseña**: la cuenta tiene la contraseña bloqueada y el archivo `/etc/ssh/sshd_config.d/backup_despacho.conf` desactiva `PasswordAuthentication`, exigiendo clave pública Ed25519 y bloqueando `AllowTcpForwarding` y `X11Forwarding`.
+- **Jaula `bubblewrap` (`ForceCommand /usr/local/bin/jail-backup-despacho.sh`)**: cada sesión SSH o SCP de `backup_despacho` se encapsula con `bwrap`. Monta el sistema base en solo lectura (`--ro-bind / /`), oculta `/home`, `/root` y el resto de `/mnt` con `--tmpfs`, y expone únicamente `/mnt/bck` en lectura y escritura. Así el usuario no puede ver ni alterar otras carpetas del servidor ni otros directorios del disco externo.
+
+En las siguientes imágenes se ve cómo el usuario `backup_despacho`, aunque puede ver los archivos en el directorio raíz, no puede crear nada en ellos, y aunque puede ver `/home/` con los usuarios, no puede listar su contenido. Y cómo el acceso por SSH a este usuario está limitado a la clave pública.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_acceso_yo.jpeg" alt="Prueba SSH por clave pública y restricción de acceso del usuario de backup" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_escribe_root.jpeg" alt="Comprobación de que backup_despacho no puede crear archivos en el directorio raíz" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_lista_home.jpeg" alt="Comprobación de que backup_despacho no puede listar el contenido de /home" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+## Programación automática en Windows
+
+Para que la copia salga adelante de forma desatendida a las cuatro de la mañana elegí ejecutar la tarea programada bajo `NT AUTHORITY\SYSTEM`. El motivo es muy simple: el usuario principal con el que se trabaja en el equipo no tiene privilegios de administrador y WireGuard necesita privilegios para crear y eliminar el servicio del túnel en cada ejecución. Usando `SYSTEM` no hace falta darle permisos extra a la cuenta de uso diario ni tener ninguna sesión iniciada en Windows para que el script se ejecute.
+
+La copia semanal se ejecuta de forma desatendida mediante la tarea programada `Backup-Despacho-WireGuard`:
+
+- **Horario**: todos los lunes a las `04:00` (AM).
+- **Cuenta de ejecución**: `NT AUTHORITY\SYSTEM` con privilegios máximos (`HighestAvailable`).
+- **Claves y hosts de confianza para `SYSTEM`**:
+  - Clave privada en `C:\ProgramData\backup-despacho\id_ed25519_xxx` con ACL restringida únicamente a `SYSTEM` y `Administradores`.
+  - Huella del servidor SSH (`10.0.0.X`) en `C:\Windows\System32\config\systemprofile\.ssh\known_hosts`.
+- **Opciones de energía**: `-WakeToRun` (despierta el equipo si está suspendido) y `-StartWhenAvailable` (lanza la copia en cuanto se encienda el PC si a las `04:00` estaba apagado).
+
+<TerminalWindow title="PowerShell (Administrador) - Tarea programada">
+```powershell
+# Copiar known_hosts al perfil de SYSTEM para confiar en el servidor sin interacción
+New-Item -ItemType Directory -Force -Path "C:\Windows\System32\config\systemprofile\.ssh" | Out-Null
+Copy-Item -Force "C:\Users\usuario\.ssh\known_hosts" "C:\Windows\System32\config\systemprofile\.ssh\known_hosts"
+
+# Comando configurado en la tarea programada
+$Accion = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"D:\bck-despacho.ps1`""
+
+$Disparador = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At "04:00"
+$Principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$Ajustes = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+
+Register-ScheduledTask `
+    -TaskName "Backup-Despacho-WireGuard" `
+    -Action $Accion `
+    -Trigger $Disparador `
+    -Principal $Principal `
+    -Settings $Ajustes `
+    -Description "Copia semanal de los datos a las 04:00AM" `
+    -Force
+```
+</TerminalWindow>
+
+## Comandos de prueba, operación y verificación
+
+Antes de dejar la tarea corriendo sola a las cuatro de la mañana, es fundamental comprobar que todo funciona de manera correcta sin poner en riesgo los archivos reales. Por eso el script incluye dos niveles de `DryRun`: uno con `-DryRun -SimularTodoEnDryRun` para validar toda la lógica local sin levantar WireGuard ni tocar disco, y otro solo con `-DryRun` que sí abre el túnel, hace ping y comprueba que SSH tiene permiso de escritura en el servidor Linux, cerrándolo todo después sin copiar ni borrar nada.
+
+### En Windows (`SERVIDOR`)
+
+<TerminalWindow title="Windows - Pruebas y operación">
+```cmd
+:: Simulación completa sin abrir WireGuard ni tocar archivos
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1" -DryRun -SimularTodoEnDryRun
+
+:: Prueba real de conectividad (abre WireGuard, hace ping, verifica escritura SSH y cierra sin copiar)
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1" -DryRun
+
+:: Ejecución manual completa
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1"
+
+:: Lanzar la tarea programada manualmente (como SYSTEM)
+schtasks /run /tn "Backup-Despacho-WireGuard"
+
+:: Consultar el log y el estado de la última ejecución
+type D:\bck-despacho.log
+schtasks /query /tn "Backup-Despacho-WireGuard" /v /fo list | findstr /I "Estado Último Próxima"
+```
+</TerminalWindow>
+
+### En el servidor Linux
+
+<TerminalWindow title="Linux - Verificación de copias">
+```bash
+# Listar los archivos .zip y .txt generados
+ls -lh /mnt/bck
+
+# Comprobar la integridad de una copia usando su archivo de hash SHA-256
+cd /mnt/bck && sha256sum -c COPIA-Datos-DDMMAAAA-HHMM.txt
+```
+</TerminalWindow>
+
+
+## Conclusiones y posibles mejoras
+
+Con este montaje dejo cerrada la regla **3-2-1** de forma sencilla: los datos originales siguen en el servidor del despacho, mantengo copias en un disco externo físico que conecto y desconecto, y esta copia semanal viaja cifrada hasta el servidor Linux remoto fuera de la oficina. Más allá de cumplir la regla, lo que más tranquilidad me da es saber exactamente qué hace cada pieza del sistema de principio a fin, sin dependencias externas; si mañana pasa algo, sé que en unos minutos puedo abrir el `.zip` y volver a trabajar.
+
+- **Lo conseguido**: un respaldo semanal desatendido, con cifrado en tránsito (WireGuard + SSH), aislamiento estricto en el destino mediante `bubblewrap` y copias estándar fáciles de verificar y restaurar.
+- **Próximas mejoras en mente**:
+  - **Cifrar el `.zip` con una clave (lo más urgente)**: añadir protección en reposo directamente sobre el archivo comprimido, manteniendo la comodidad de poder abrirlo sin software específico.
+  - **Purgar copias antiguas automáticamente**: añadir una política de retención en el servidor Linux para eliminar los `.zip` más viejos cuando superen cierto tiempo o límite de espacio.
+  - **Notificaciones por Telegram**: enviar un aviso automático al terminar cada ejecución para saber al instante si la copia salió bien o si falló algo.

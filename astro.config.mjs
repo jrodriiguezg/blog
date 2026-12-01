@@ -4,6 +4,7 @@ import mdx from "@astrojs/mdx";
 import sitemap from "@astrojs/sitemap";
 
 import cloudflare from "@astrojs/cloudflare";
+import remarkCallouts from "./src/plugins/remark-callouts.mjs";
 
 // Plugin personalizado para transformar bloques de código 'mermaid' en <div class="mermaid"> en tiempo de compilación
 function remarkMermaid() {
@@ -44,7 +45,7 @@ export default defineConfig({
 	},
 	site: "https://blog.jrodriiguezg.link",
 	markdown: {
-		remarkPlugins: [remarkMermaid],
+		remarkPlugins: [remarkMermaid, remarkCallouts],
 	},
 	integrations: [
 		mdx(),

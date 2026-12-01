@@ -53,6 +53,21 @@ html.dark {
 	--space-10: 40px;
 	--space-12: 48px;
 	--space-16: 64px;
+
+	/* Obsidian Callouts (RGB triplets for dark mode) */
+	--callout-note: 68, 138, 255;
+	--callout-abstract: 0, 176, 255;
+	--callout-info: 2, 122, 255;
+	--callout-todo: 2, 122, 255;
+	--callout-tip: 0, 191, 165;
+	--callout-success: 68, 207, 110;
+	--callout-question: 233, 151, 63;
+	--callout-warning: 236, 117, 0;
+	--callout-failure: 251, 70, 76;
+	--callout-danger: 251, 70, 76;
+	--callout-bug: 251, 70, 76;
+	--callout-example: 168, 130, 255;
+	--callout-quote: 158, 158, 158;
 }
 
 html.light {
@@ -77,4 +92,19 @@ html.light {
 	--tag-color: #666663;
 	--tag-border: #e2e2de;
 	--pinned-color: #3a6288;
+
+	/* Obsidian Callouts (RGB triplets for light mode) */
+	--callout-note: 8, 109, 221;
+	--callout-abstract: 0, 145, 213;
+	--callout-info: 8, 109, 221;
+	--callout-todo: 8, 109, 221;
+	--callout-tip: 0, 148, 126;
+	--callout-success: 22, 163, 74;
+	--callout-question: 202, 110, 12;
+	--callout-warning: 217, 102, 0;
+	--callout-failure: 211, 47, 47;
+	--callout-danger: 211, 47, 47;
+	--callout-bug: 211, 47, 47;
+	--callout-example: 120, 82, 238;
+	--callout-quote: 108, 112, 120;
 }

@@ -1,0 +1,318 @@
+---
+title: "Very Simple Backups from Windows to a Linux Server"
+description: "How I run automated, simple, and secure remote backups from a Windows office PC to a Linux server using on-demand WireGuard, SCP, and bubblewrap."
+pubDate: "Dec 1 2026"
+heroImage: "/management-hero.png"
+category: "infraestructura"
+tags: ["backup", "linux", "networking", "windows", "wireguard"]
+---
+import TerminalWindow from '../../../components/TerminalWindow.astro';
+import CodeBlockWindow from '../../../components/CodeBlockWindow.astro';
+
+---
+
+## Table of Contents
+
+1. [Introduction](#introduction)
+2. [Case Explanation](#case-explanation)
+3. [Why This Solution Over Others](#why-this-solution-over-others)
+   - [Why Each Tool](#why-each-tool)
+4. [Summary of Components and Paths](#summary-of-components-and-paths)
+5. [How the Script Works Step by Step](#how-the-script-works-step-by-step)
+   - [Configurable Variables and Script Link](#configurable-variables-and-script-link)
+6. [Security and Isolation on the Linux Server](#security-and-isolation-on-the-linux-server)
+7. [Unattended Scheduling on Windows](#unattended-scheduling-on-windows)
+8. [Testing, Operation, and Verification Commands](#testing-operation-and-verification-commands)
+   - [On Windows (`SERVIDOR`)](#on-windows-servidor)
+   - [On the Linux Server](#on-the-linux-server)
+9. [Conclusions and Future Improvements](#conclusions-and-future-improvements)
+
+---
+
+## Introduction
+
+Today I decided to explain how I am backing up an office computer to a remote Linux server to comply with the **3-2-1** backup rule:
+3 copies, on 2 different storage media, and 1 off-site copy outside the workplace.
+I built this in the simplest way possible; you could say the system is basically a copy-paste on steroids, nothing more, no post-quantum encryption backup suite or anything like that.
+
+**Sometimes the simplest things are the ones that work best**; in this post I will explain why I chose this approach over other systems, and the reason behind every tool.
+I will also share the script on my GitHub so anyone can use it, since it is generic and relies on variables for all key paths and settings.
+
+This post not only explains the reasoning behind each piece, but can also serve as a step-by-step guide to deploy the exact same setup.
+
+## Case Explanation
+
+To make everything clearer, it helps to explain the architecture we have and what needs to be backed up:
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/dibujo_simple.jpeg" alt="General backup architecture diagram between Windows and the remote Linux server" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+> [!note] Note about the drawings
+> Do not judge the drawing—I am a sysadmin, not an artist; at least I drew it by hand instead of generating it with AI.
+
+As shown above, the setup is quite straightforward: we have a Windows 11 PC acting as a local file server that hosts a network-shared folder accessed by other computers on the LAN.
+This folder, which we will call *Datos* from now on, stores critical data for the company; if it gets lost, we are in serious trouble.
+
+On the other side, we have the remote Linux server receiving the backups, equipped with a dedicated 4 TB hard drive exclusively for this company.
+
+A very simple architecture.
+
+## Why This Solution Over Others
+
+My very first attempt was **Duplicati** running over a **Tailscale** tunnel, and honestly it did not go as expected: transfers were painfully slow and ended up saturating the network bandwidth on both the source PC and the remote server for the entire run. I think the initial full backup took around 6 hours, leaving both ends completely bogged down.
+
+On top of that, for backing up a single folder, relying on encrypted chunks tied to a specific application felt like unnecessary complexity: if you lose the encryption password you lose everything, and if the Duplicati installation gets wiped or corrupted you lose its configuration. My priority was the exact opposite: if the *Datos* folder is ever deleted or disaster strikes, I want to grab the backup, unzip a standard `.zip` file, and paste the folder back in minutes without having to open a backup manager and restore incrementally.
+
+I also ruled out other common alternatives for the following reasons:
+
+- **Paid commercial cloud**: I prefer running my own infrastructure rather than depending on external subscriptions. I am aware of the risks of self-hosting, so I also keep extra copies on an external hard drive that I physically connect and disconnect.
+- **Veeam**: even though it is one of the most widely used solutions on Windows, I did not even consider deploying it because it is far too heavy for this scenario. If Duplicati was already crawling, something bigger would only make it worse.
+- **Tailscale vs. on-demand WireGuard**: while testing Tailscale I ran into something I did not know at first and that caused plenty of headaches: by default it routes DNS through its own servers. That made other workstations in the office fail or loop back when trying to reach the local Windows server over the LAN. Opening a **WireGuard** tunnel only during the backup and tearing it down right after is much cleaner: nothing interferes with the office network during working hours, and since everything runs at 4:00 AM when nobody is logged in, it never gets in the way.
+
+In short, the goal was not to build an enterprise backup suite, but a reliable off-site copy that anyone could verify or restore in minutes: a standard `.zip` archive paired with a `SHA-256` checksum.
+
+### Why Each Tool
+
+- **On-demand WireGuard**: provides a lightweight encrypted VPN tunnel between Windows and the Linux server; it only comes up at 4:00 AM while the backup runs and shuts down automatically when finished, leaving DNS and the local network untouched the rest of the day—completely invisible to users.
+- **SSH and SCP with Ed25519 keys**: built natively into both Windows 11 and Linux, avoiding third-party agents or exposed web dashboards.
+- **PowerShell + NTFS HardLinks**: PowerShell is native on Windows and lets us build a temporary folder without unnecessary files (`*.exe`) by hard-linking files, using `0` extra bytes on disk and leaving the original data untouched.
+- **ZIP + SHA-256 on the remote server**: a universal format that can be extracted on any computer in an emergency, with an integrity check before deleting temporary files and a cryptographic hash to verify backups later on. I ruled out `tar.gz` because compression took forever; with `zip` using fast compression (`-1`), packaging finishes much faster without sacrificing ease of recovery.
+- **Bubblewrap (`bwrap`)**: sandboxing at the SSH layer to make up for the fact that an external exFAT/NTFS drive does not support per-folder POSIX permissions.
+
+## Summary of Components and Paths
+
+Here is a quick summary of each component and its role to get a clear overview of how all pieces fit together:
+
+| Component | Example Value / Path | Description |
+| :--- | :--- | :--- |
+| Source machine (Windows 11) | `SERVIDOR` (office LAN) | Hosts the *Datos* share and executes the backup script. |
+| Backed-up folder | `C:\Datos` | Source directory being backed up (excluding `*.exe`). |
+| Script on Windows | `D:\bck-despacho.ps1` | Main PowerShell backup script. |
+| Execution log | `D:\bck-despacho.log` | Full log with run history, SSH/SCP output, and errors. |
+| WireGuard config | `D:\tunel-backup.conf` (tunnel `tunel-backup`) | VPN profile used exclusively during the backup window. |
+| Destination server (Linux) | `servidor-linux` (WireGuard `10.0.0.X`) | Remote Linux host receiving the backups. |
+| SSH user on server | `backup_despacho` | Passwordless user authenticated solely by Ed25519 key and jailed. |
+| Backup directory on server | `/copias/bck` | 4 TB external drive storing the `.zip` archive and its hash `.txt`. |
+
+## How the Script Works Step by Step
+
+```mermaid
+flowchart TD
+    subgraph Windows ["Windows 11 PC (Office)"]
+        S1["1. Pre-flight checks and identity (SYSTEM or user)"]
+        S2["2. Start on-demand WireGuard tunnel"]
+        S3{"3. Ping 10.0.0.X (max 5 attempts)"}
+        S4["4. Local staging with NTFS HardLinks (excludes .exe)"]
+        S5["5. Classic SCP transfer (-O)"]
+        S7["7. finally block (always): delete staging, stop WireGuard, save log"]
+    end
+
+    subgraph Linux ["Remote Linux Server (via Base64 SSH)"]
+        S6A["6a. Compress into fast .zip (-1)"]
+        S6B{"6b. Verify integrity (unzip -t)"}
+        S6C["6c. Remove temp folder and generate SHA-256 .txt"]
+        S6A --> S6B
+        S6B -->|OK| S6C
+    end
+
+    S1 --> S2
+    S2 --> S3
+    S3 -->|OK| S4
+    S3 -->|Fail| S7
+    S4 --> S5
+    S5 --> S6A
+    S6C -->|OK| S7
+    S6B -.->|Error| S7
+    S4 -.->|Error| S7
+    S5 -.->|Error| S7
+```
+
+The workflow is strictly sequential—each step only runs if the previous one succeeded—and all errors or warnings are written to the log so anything can be inspected later if a run fails. Here is what happens in each step:
+
+1. **Pre-flight checks and identity resolution**:
+   - Verifies that `C:\Datos`, `D:\tunel-backup.conf`, `wireguard.exe`, `ssh`, and `scp` exist, and checks for Administrator privileges.
+   - Detects who is running the script: if it runs under `NT AUTHORITY\SYSTEM` (SID `S-1-5-18`, scheduled task), it automatically selects the dedicated SYSTEM SSH key; if launched manually as a regular user, it falls back to `C:\Users\<usuario>\.ssh\id_ed25519_xxx`.
+
+2. **On-demand WireGuard tunnel startup**:
+   - If the `WireGuardTunnel$tunel-backup` service is not already running, it executes `wireguard.exe /installtunnelservice "D:\tunel-backup.conf"` and waits `5` seconds for network routes to settle.
+
+3. **Connectivity check**:
+   - Sends up to `5` `ping` attempts (`Test-Connection`) to `10.0.0.X`. If the Linux server does not respond, the script aborts and jumps straight to closing the tunnel.
+
+4. **Local preparation without `.exe` using NTFS HardLinks**:
+   - Creates a temporary folder at `C:\_bck_staging_<id>\Datos`, replicates the directory tree, and creates **NTFS HardLinks** for every file that does not match `$ExtensionesExcluidas` (`@("*.exe")`).
+   - This avoids duplicating gigabytes on disk (`0` extra bytes used) and never alters any original file inside `C:\Datos`.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/harlinks.jpeg" alt="Diagram showing how NTFS HardLinks exclude .exe files without duplicating disk space" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+5. **Transfer via SCP**:
+   - Prepares `/mnt/bck` over SSH and cleans up any leftover `Datos` directory from an interrupted previous run.
+   - Copies the filtered staging tree using `scp -r -O -P 22 ...` to `backup_despacho@10.0.0.X:/mnt/bck/`.
+   - The `-O` flag forces the legacy SCP protocol to avoid `remote setstat: Permission denied` errors when writing to external drives mounted with a single fixed owner on Linux.
+
+6. **Compression, verification, and hashing on the Linux server**:
+   - Sends a small Bash script over SSH (Base64-encoded to avoid quoting issues and Windows-to-Linux CRLF line-ending problems) that runs the following steps in order:
+     1. Checks that `zip` is installed and `/mnt/bck/Datos` exists.
+     2. Compresses `/mnt/bck/Datos` into `/mnt/bck/COPIA-Datos-DDMMAAAA-HHMM.zip` with fast compression (`-1`, configurable via `$NivelCompresionZip`).
+     3. Verifies that the `.zip` exists, is non-empty, and passes an integrity check (`unzip -t -qq` or `zip -T -q`).
+     4. Only if verification succeeds, deletes the uncompressed `/mnt/bck/Datos` folder.
+     5. Generates `/mnt/bck/COPIA-Datos-DDMMAAAA-HHMM.txt` containing the `SHA-256` checksum (`sha256sum`). This hash is also copied to another location on the system and to my personal PC so I keep trusted originals in case of tampering.
+
+7. **Guaranteed cleanup and tunnel shutdown (`finally`)**:
+   - Whether the backup succeeds or throws an error, the `finally` block always deletes the temporary `C:\_bck_staging_<id>` folder (without touching `C:\Datos`) and uninstalls the tunnel via `wireguard.exe /uninstalltunnelservice "tunel-backup"`.
+   - All output and any errors are saved to `D:\bck-despacho.log`.
+
+### Configurable Variables and Script Link
+
+To make the script reusable across environments, all configuration lives in a single block at the top of `bck-despacho.ps1`:
+
+<CodeBlockWindow title="bck-despacho.ps1 (main variables)">
+```powershell
+# Set to $true to run in dry-run mode by default
+$ModoDryRun = $false
+
+# Local Windows folder to back up
+$RutaCarpetaOrigen = "C:\Datos"
+# Path to the WireGuard .conf file
+$RutaWireGuardConf = "D:\tunel-backup.conf"
+# Path to wireguard.exe
+$RutaWireGuardExe = "C:\Program Files\WireGuard\wireguard.exe"
+
+# Remote Linux server IP inside the WireGuard tunnel
+$ServidorIPWireGuard = "10.0.0.X"
+# Dedicated SSH user on the Linux server
+$UsuarioSSH = "backup_despacho"
+# SSH port
+$PuertoSSH = 22
+
+# Private SSH key for manual runs
+$RutaClaveSSH = "C:\Users\usuario\.ssh\id_ed25519_xxx"
+# Dedicated private SSH key used when running under NT AUTHORITY\SYSTEM
+$RutaClaveSSHSystem = "C:\ProgramData\backup\id_ed25519_xxx"
+# Local log file path
+$RutaArchivoLog = "D:\bck-despacho.log"
+
+# Destination directory on the Linux server
+$RutaDestinoServidor = "/mnt/bck/"
+# File patterns to exclude from backups
+$ExtensionesExcluidas = @("*.exe")
+# Remote ZIP compression level (1 = fastest, 9 = maximum)
+$NivelCompresionZip = 1
+
+# Seconds to wait for WireGuard routes and ping retries
+$SegundosEsperaTunel = 5
+$ReintentosPing = 5
+```
+</CodeBlockWindow>
+
+I do not think I need to explain what each variable does since I named them to be self-explanatory.
+
+You can access the repository with the sanitized script [here](https://github.com/jrodriiguezg/win2linux-backup).
+
+## Security and Isolation on the Linux Server
+
+When you automate an SSH connection from an external Windows machine into your own Linux server, the last thing you want is to grant unrestricted access to the entire host. The mindset here is plain common sense and least privilege: if the office Windows PC ever suffers an incident, gets infected with malware, or someone steals the SSH key stored on it, the backup account must only be able to drop its backups into its own folder and never see or touch anything else.
+
+Because `/mnt/copiasext` is an external drive (exFAT/NTFS) mounted with fixed `uid` and `gid` values that do not support per-folder POSIX permissions, isolation for `backup_despacho` is enforced directly at the SSH layer.
+
+This drive uses exFAT so that if anything ever happens to the Linux server and no Linux machine is nearby, you can simply unplug the disk, plug it into a Windows PC, and grab the backup without hassle.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/capa_seg.jpeg" alt="Diagram of SSH hardening layers and bubblewrap jail on the Linux server" width="800" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+- **Group and controlled write access**: `backup_despacho` belongs to the mount point's owner group so it can write to `/mnt/bck`, while the server administrator keeps full access.
+- **Passwordless SSH hardening**: the account has password login locked, and `/etc/ssh/sshd_config.d/backup_despacho.conf` disables `PasswordAuthentication`, requiring an Ed25519 public key and disabling `AllowTcpForwarding` and `X11Forwarding`.
+- **`bubblewrap` jail (`ForceCommand /usr/local/bin/jail-backup-despacho.sh`)**: every SSH or SCP session for `backup_despacho` is wrapped inside `bwrap`. It mounts the base filesystem read-only (`--ro-bind / /`), hides `/home`, `/root`, and the rest of `/mnt` using `--tmpfs`, and exposes only `/mnt/bck` as read-write. That way the user cannot view or modify other server directories or other folders on the external drive.
+
+In the screenshots below you can see how `backup_despacho`, even though it can list files at the root directory, cannot create anything there, and even though it sees `/home/` and user folder names, it cannot list their contents—and SSH access is strictly limited to public-key authentication.
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_acceso_yo.jpeg" alt="SSH public-key authentication test and restricted access for the backup user" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_escribe_root.jpeg" alt="Verification that backup_despacho cannot write files in the root directory" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+<img src="https://assets.jrodriiguezg.link/copias-seguridad/no_lista_home.jpeg" alt="Verification that backup_despacho cannot list contents inside /home" width="750" style="max-width: 100%; height: auto; display: block; margin: 1.5rem auto; border-radius: 12px; box-shadow: var(--box-shadow);" />
+
+## Unattended Scheduling on Windows
+
+To make sure the backup runs unattended at 4:00 AM, I chose to run the scheduled task under `NT AUTHORITY\SYSTEM`. The reason is simple: the main user account used daily on the machine does not have Administrator privileges, and WireGuard requires elevated privileges to create and delete the tunnel service on each run. Using `SYSTEM` avoids granting extra rights to the everyday user and does not require an active interactive Windows session for the script to execute.
+
+The weekly backup runs unattended through the scheduled task `Backup-Despacho-WireGuard`:
+
+- **Schedule**: every Monday at `04:00` AM.
+- **Execution account**: `NT AUTHORITY\SYSTEM` with highest privileges (`HighestAvailable`).
+- **Trusted keys and host fingerprint for `SYSTEM`**:
+  - Private key stored at `C:\ProgramData\backup-despacho\id_ed25519_xxx` with an ACL restricted exclusively to `SYSTEM` and `Administrators`.
+  - SSH host key fingerprint (`10.0.0.X`) copied to `C:\Windows\System32\config\systemprofile\.ssh\known_hosts`.
+- **Power options**: `-WakeToRun` (wakes the PC if asleep) and `-StartWhenAvailable` (runs the backup as soon as the PC powers on if it was turned off at `04:00`).
+
+<TerminalWindow title="PowerShell (Administrator) - Scheduled Task">
+```powershell
+# Copy known_hosts to the SYSTEM profile so SSH trusts the server non-interactively
+New-Item -ItemType Directory -Force -Path "C:\Windows\System32\config\systemprofile\.ssh" | Out-Null
+Copy-Item -Force "C:\Users\usuario\.ssh\known_hosts" "C:\Windows\System32\config\systemprofile\.ssh\known_hosts"
+
+# Command configured in the scheduled task
+$Accion = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"D:\bck-despacho.ps1`""
+
+$Disparador = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday -At "04:00"
+$Principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+$Ajustes = New-ScheduledTaskSettingsSet -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+
+Register-ScheduledTask `
+    -TaskName "Backup-Despacho-WireGuard" `
+    -Action $Accion `
+    -Trigger $Disparador `
+    -Principal $Principal `
+    -Settings $Ajustes `
+    -Description "Weekly data backup at 04:00 AM" `
+    -Force
+```
+</TerminalWindow>
+
+## Testing, Operation, and Verification Commands
+
+Before leaving a task running unattended at four in the morning, it is essential to test that everything works properly without putting real files at risk. That is why the script includes two `DryRun` levels: `-DryRun -SimularTodoEnDryRun` to validate all local logic without starting WireGuard or touching disk, and `-DryRun` on its own to actually open the tunnel, ping the host, and verify SSH write access on the Linux server, tearing everything down afterward without copying or deleting anything.
+
+### On Windows (`SERVIDOR`)
+
+<TerminalWindow title="Windows - Testing and Operation">
+```cmd
+:: Full simulation without starting WireGuard or touching files
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1" -DryRun -SimularTodoEnDryRun
+
+:: Live connectivity test (starts WireGuard, pings server, checks SSH write access, closes without copying)
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1" -DryRun
+
+:: Full manual backup run
+powershell -NoProfile -ExecutionPolicy Bypass -File "D:\bck-despacho.ps1"
+
+:: Trigger the scheduled task manually (as SYSTEM)
+schtasks /run /tn "Backup-Despacho-WireGuard"
+
+:: Check the log and last run status
+type D:\bck-despacho.log
+schtasks /query /tn "Backup-Despacho-WireGuard" /v /fo list | findstr /I "Estado Último Próxima"
+```
+</TerminalWindow>
+
+### On the Linux Server
+
+<TerminalWindow title="Linux - Backup Verification">
+```bash
+# List generated .zip and .txt files
+ls -lh /mnt/bck
+
+# Verify backup integrity using its SHA-256 checksum file
+cd /mnt/bck && sha256sum -c COPIA-Datos-DDMMAAAA-HHMM.txt
+```
+</TerminalWindow>
+
+## Conclusions and Future Improvements
+
+With this setup I have the **3-2-1** rule covered in a straightforward way: the original data stays on the office server, I maintain copies on a physical external drive that I connect and disconnect, and this weekly backup travels encrypted to the remote Linux server off-site. Beyond meeting the rule, what gives me the most peace of mind is knowing exactly what every single piece does from start to finish, with zero black boxes or third-party dependencies; if anything goes wrong tomorrow, I know I can open the `.zip` in minutes and get back to work.
+
+- **What was achieved**: an unattended weekly backup, easy to understand, encrypted in transit (WireGuard + SSH), strictly isolated at the destination via `bubblewrap`, and stored in a standard format that is trivial to verify and restore.
+- **Next improvements in mind**:
+  - **Encrypt the `.zip` with a password (top priority)**: add encryption at rest directly on the archive while keeping recovery simple without specialized software.
+  - **Automatic retention / pruning of old backups**: add a retention policy on the Linux server to purge older `.zip` files once they exceed a given age or disk threshold.
+  - **Telegram notifications**: send an automatic alert after each run so I know immediately whether the backup succeeded or failed.
