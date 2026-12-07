@@ -19,6 +19,8 @@ const isBlogActive =
 	cleanPath === '/en' ||
 	cleanPath.startsWith('/blog') ||
 	cleanPath.startsWith('/en/blog');
+
+const labHref = lang === 'en' ? 'https://jrodriiguezg.link/lab/' : 'https://jrodriiguezg.link/lab/es';
 ---
 
 <header class="site-header">
@@ -29,6 +31,7 @@ const isBlogActive =
 			</a>
 			<nav class="header-nav desktop-nav" aria-label="Navegación principal">
 				<a href={l('/')} class:list={[{ active: isBlogActive }]}>{t('nav.blog')}</a>
+				<a href={labHref} target="_blank" rel="noopener noreferrer">{t('nav.lab')}</a>
 				<a href="https://jrodriiguezg.link" target="_blank" rel="noopener noreferrer">{t('nav.about')}</a>
 			</nav>
 		</div>
@@ -65,6 +68,7 @@ const isBlogActive =
 	<div class="mobile-nav-bar">
 		<nav class="header-nav mobile-nav" aria-label="Navegación móvil">
 			<a href={l('/')} class:list={[{ active: isBlogActive }]}>{t('nav.blog')}</a>
+			<a href={labHref} target="_blank" rel="noopener noreferrer">{t('nav.lab')}</a>
 			<a href="https://jrodriiguezg.link" target="_blank" rel="noopener noreferrer">{t('nav.about')}</a>
 		</nav>
 	</div>

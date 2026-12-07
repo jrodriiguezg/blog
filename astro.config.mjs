@@ -30,6 +30,8 @@ export default defineConfig({
 	redirects: {
 		"/about": "https://jrodriiguezg.link",
 		"/en/about": "https://jrodriiguezg.link",
+		"/blog/mi-homelab": "https://jrodriiguezg.link/lab/es",
+		"/en/blog/mi-homelab": "https://jrodriiguezg.link/lab/",
 		"/blog/category/homelab": "/blog/category/infraestructura",
 		"/en/blog/category/homelab": "/en/blog/category/infraestructura",
 		"/en/blog/category/infrastructure": "/en/blog/category/infraestructura",

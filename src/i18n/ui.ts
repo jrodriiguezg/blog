@@ -9,6 +9,7 @@ export const ui = {
 	es: {
 		'nav.home': 'Inicio',
 		'nav.blog': 'Blog',
+		'nav.lab': 'Laboratorio',
 		'nav.about': 'Sobre mí',
 		'footer.by': 'By',
 		'blog.categories': 'Categorías',
@@ -52,6 +53,7 @@ export const ui = {
 	en: {
 		'nav.home': 'Home',
 		'nav.blog': 'Blog',
+		'nav.lab': 'Lab',
 		'nav.about': 'About me',
 		'footer.by': 'By',
 		'blog.categories': 'Categories',
